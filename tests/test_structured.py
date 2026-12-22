@@ -1,0 +1,143 @@
+from dataclasses import replace
+
+import pytest
+
+from redevops_rag.store import Store
+from redevops_rag.structured import (
+    Source,
+    index_layout,
+    layout_graph,
+    layout_rows,
+    search_layout,
+)
+
+
+class Encoder:
+    dim = 2
+
+    def encode(self, texts):
+        return [[1.0, float("harbor" in text.lower())] for text in texts]
+
+
+@pytest.fixture
+def store():
+    s = Store(Encoder(), namespace="red")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def doc():
+    def item(key, label, page=1, **data):
+        return dict(
+            self_ref=key,
+            label=label,
+            prov=[
+                dict(
+                    page_no=page,
+                    bbox=dict(l=3, t=70, b=60, r=92, coord_origin="BOTTOMLEFT"),
+                )
+            ],
+            **data,
+        )
+
+    def cell(text, row, start, end):
+        return dict(
+            text=text,
+            column_header=not row,
+            start_row_offset_idx=row,
+            end_row_offset_idx=row + 1,
+            start_col_offset_idx=start,
+            end_col_offset_idx=end,
+        )
+
+    texts = [
+        item("#/texts/0", "title", text="Order"),
+        item("#/texts/1", "section_header", level=1, text="Payments"),
+        item("#/texts/2", "formula", text=r"\sum_i x_i", orig="formula"),
+    ]
+    table = item(
+        "#/tables/0",
+        "table",
+        2,
+        data=dict(
+            num_rows=2,
+            num_cols=2,
+            table_cells=[
+                cell("Balance (USD)", 0, 0, 2),
+                cell("Harbor", 1, 0, 1),
+                cell("(12.45)", 1, 1, 2),
+            ],
+        ),
+    )
+    return dict(
+        schema_name="DoclingDocument",
+        texts=texts,
+        tables=[table],
+        body=dict(children=[{"$ref": r["self_ref"]} for r in [*texts, table]]),
+        pages={str(k): dict(size=dict(width=100, height=100)) for k in (1, 2)},
+    )
+
+
+SRC = Source("red", "statement", "a" * 64, "test")
+
+
+def test_heading_formula_and_table(doc, store):
+    rows = list(layout_rows(doc, SRC))
+    assert rows[2]["metadata"]["evidence"] == r"\sum_i x_i"
+    meta = rows[-1]["metadata"]
+    assert meta["headings"] == ["Order", "Payments"]
+    assert meta["evidence"] == "Harbor | (12.45)"
+    assert "Balance (USD)" in rows[-1]["text"] and "Balance" not in meta["evidence"]
+    assert meta["cells"][1]["text"] == "(12.45)"
+    assert meta["locations"][0]["page"] == 2 and meta["locations"][0]["bbox"] == [
+        3,
+        30,
+        92,
+        40,
+    ]
+    current = lambda *_: SRC
+    graph = layout_graph(store, SRC, doc, current)
+    assert graph.cites[rows[-1]["id"]] == {rows[0]["id"], rows[1]["id"]}
+    assert index_layout(store, SRC, doc, current) == 5
+    assert index_layout(store, SRC, doc, current) == store.count() == 5
+    hits = search_layout(store, SRC, "Harbor", current)
+    assert hits[0]["metadata"] == meta
+
+
+def test_scope_and_revision(doc, store):
+    for source in (
+        SRC,
+        replace(SRC, revision="b" * 64),
+        replace(SRC, document="other"),
+    ):
+        index_layout(store, source, doc, lambda *_: source)
+    current = lambda *_: SRC
+    assert {h["document_id"] for h in search_layout(store, SRC, "Harbor", current)} == {
+        SRC.key
+    }
+    for changed in (None, replace(SRC, parser="old"), replace(SRC, revision="b" * 64)):
+        with pytest.raises(PermissionError):
+            search_layout(store, SRC, "Harbor", lambda *_: changed)
+    with pytest.raises(PermissionError):
+        index_layout(store, replace(SRC, namespace="blue"), doc, current)
+    replies = iter((SRC, None))
+    with pytest.raises(PermissionError):
+        search_layout(store, SRC, "Harbor", lambda *_: next(replies))
+
+
+@pytest.mark.parametrize("case", ["page", "coord", "duplicate", "cell", "empty"])
+def test_invalid_layout(doc, case, store):
+    if case == "page":
+        doc["texts"][0]["prov"][0]["page_no"] = 0
+    if case == "coord":
+        doc["texts"][0]["prov"][0]["bbox"]["t"] = float("nan")
+    if case == "duplicate":
+        doc["body"]["children"] *= 2
+    if case == "cell":
+        doc["tables"][0]["data"]["table_cells"] *= 2
+    if case == "empty":
+        doc["texts"][0]["prov"] = []
+    with pytest.raises(ValueError):
+        index_layout(store, SRC, doc, lambda *_: SRC)
+    assert not store.count()
