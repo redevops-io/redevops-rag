@@ -212,3 +212,11 @@ def test_inline_formula_uses_explicit_parent_box_only(doc):
     leaf["parent"]["$ref"] = "#/groups/1"
     with pytest.raises(ValueError, match="missing provenance"):
         list(layout_rows(doc, SRC))
+    leaf["parent"]["$ref"] = "#/groups/0"
+    doc["groups"][0]["parent"]["$ref"] = "#/texts/0"
+    with pytest.raises(ValueError, match="invalid inline parent"):
+        list(layout_rows(doc, SRC))
+    doc["groups"][0]["parent"]["$ref"] = "#/texts/3"
+    parent["prov"] *= 2
+    with pytest.raises(ValueError, match="ambiguous inline location"):
+        list(layout_rows(doc, SRC))
