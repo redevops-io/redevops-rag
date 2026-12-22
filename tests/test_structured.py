@@ -164,3 +164,14 @@ def test_repeated_header_scopes_and_sparse_rejection(doc):
     data["table_cells"].pop()
     with pytest.raises(ValueError, match="sparse"):
         list(layout_rows(doc, SRC))
+
+
+def test_ending_header_limit(doc):
+    data = doc["tables"][0]["data"]
+    data["num_rows"] = 33
+    data["table_cells"] = [
+        dict(data["table_cells"][0], start_row_offset_idx=n, end_row_offset_idx=n + 1)
+        for n in range(33)
+    ]
+    with pytest.raises(ValueError, match="depth"):
+        list(layout_rows(doc, SRC))

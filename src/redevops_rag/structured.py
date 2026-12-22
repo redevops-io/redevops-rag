@@ -116,7 +116,7 @@ def _table(data):
         is_header = True in flags
         if is_header and not prior_header:
             headers.clear()
-        if len(headers) > 32:
+        if is_header and len(headers) >= 32:
             raise ValueError("header depth")
         yield (
             line,
