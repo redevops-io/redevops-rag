@@ -175,3 +175,21 @@ def test_ending_header_limit(doc):
     ]
     with pytest.raises(ValueError, match="depth"):
         list(layout_rows(doc, SRC))
+
+
+@pytest.mark.parametrize("label", ["text", "caption"])
+def test_empty_group_parent_preserves_child_citations(doc, label):
+    expected = list(layout_rows(doc, SRC))
+    refs = doc["body"]["children"]
+    doc["groups"] = [dict(self_ref="#/groups/0", children=[refs[2]])]
+    parent = dict(doc["texts"][2], self_ref="#/texts/3", label=label, text="", orig="")
+    parent["children"] = [{"$ref": "#/groups/0"}]
+    doc["texts"].append(parent)
+    refs[2] = {"$ref": parent["self_ref"]}
+    assert list(layout_rows(doc, SRC)) == expected
+    parent["orig"] = "lost content"
+    with pytest.raises(ValueError, match="missing text"):
+        list(layout_rows(doc, SRC))
+    parent.update(orig="", children=[])
+    with pytest.raises(ValueError, match="missing text"):
+        list(layout_rows(doc, SRC))

@@ -162,6 +162,21 @@ def layout_rows(doc, source):
             parts = _table(item["data"])
         else:
             text = item["text"]
+            # Docling may wrap a group in an empty text or caption node.
+            # Its children are already queued. Only descendants supply evidence.
+            children = item.get("children")
+            if (
+                kind == "texts"
+                and label in ("text", "caption")
+                and text == item.get("orig") == ""
+                and isinstance(children, list)
+                and children
+                and all(
+                    re.fullmatch(r"#/groups/[0-9]{1,7}", child["$ref"])
+                    for child in children
+                )
+            ):
+                continue
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("missing text")
             parts = [(text, dict(original=item.get("orig", text)), "")]
