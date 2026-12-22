@@ -20,7 +20,8 @@ class Encoder:
 
 
 @pytest.fixture
-def store():
+def store(monkeypatch):
+    monkeypatch.setattr(Store, "_load_fts", lambda self: False)
     s = Store(Encoder(), namespace="red")
     yield s
     s.close()
@@ -98,7 +99,7 @@ def test_heading_formula_and_table(doc, store):
     ]
     current = lambda *_: SRC
     graph = layout_graph(store, SRC, doc, current)
-    assert graph.cites[rows[-1]["id"]] == {rows[0]["id"], rows[1]["id"]}
+    assert graph.cites[rows[-1]["id"]] == {rows[0]["id"], rows[1]["id"], rows[3]["id"]}
     assert index_layout(store, SRC, doc, current) == 5
     assert index_layout(store, SRC, doc, current) == store.count() == 5
     hits = search_layout(store, SRC, "Harbor", current)
@@ -141,3 +142,25 @@ def test_invalid_layout(doc, case, store):
     with pytest.raises(ValueError):
         index_layout(store, SRC, doc, lambda *_: SRC)
     assert not store.count()
+
+
+def test_repeated_header_scopes_and_sparse_rejection(doc):
+    data = doc["tables"][0]["data"]
+    data["num_rows"] = 4
+    more = [
+        dict(
+            x,
+            start_row_offset_idx=x["start_row_offset_idx"] + 2,
+            end_row_offset_idx=x["end_row_offset_idx"] + 2,
+        )
+        for x in data["table_cells"]
+    ]
+    more[0]["text"] = "Amount EUR"
+    data["table_cells"].extend(more)
+    rows = list(layout_rows(doc, SRC))
+    assert "EUR" not in rows[-3]["text"] and "USD" not in rows[-1]["text"]
+    assert rows[-1]["metadata"]["header_rows"] == [2]
+    assert rows[-2]["id"] in rows[-1]["metadata"]["parents"]
+    data["table_cells"].pop()
+    with pytest.raises(ValueError, match="sparse"):
+        list(layout_rows(doc, SRC))

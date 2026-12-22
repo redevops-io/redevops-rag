@@ -78,7 +78,6 @@ def _table(data):
         raise ValueError("invalid table size")
     rows = [[] for _ in range(nr)]
     occupied = set()
-    headers = []
     for cell in data["table_cells"]:
         r, s, c, d = (
             cell[k + "_offset_idx"]
@@ -97,14 +96,36 @@ def _table(data):
                     raise ValueError("overlapping cells")
                 occupied.add((i, j))
             rows[i].append((c, cell))
-        if cell.get("column_header"):
-            headers.append((r, c, text))
-    header = " | ".join(t for _, _, t in sorted(headers))
+    if len(occupied) != nr * nc:
+        raise ValueError("sparse table")
+    headers = []
+    prior_header = False
     for n, values in enumerate(rows):
         cells = [cell for _, cell in sorted(values)]
-        line = " | ".join(cell["text"] for cell in cells)
-        if line.strip(" |"):
-            yield line, dict(row=n, cells=cells), header
+        flags = {
+            bool(cell.get("column_header")) for cell in cells if cell["text"].strip()
+        }
+        if len(flags) > 1:
+            raise ValueError("ambiguous column headers")
+        columns = [""] * nc
+        for cell in cells:
+            columns[cell["start_col_offset_idx"]] = cell["text"]
+        line = " | ".join(columns)
+        if not line.strip(" |"):
+            continue
+        is_header = True in flags
+        if is_header and not prior_header:
+            headers.clear()
+        if len(headers) > 32:
+            raise ValueError("header depth")
+        yield (
+            line,
+            dict(row=n, cells=cells, header_rows=[h[0] for h in headers]),
+            "\n".join(h[1] for h in headers),
+        )
+        if is_header:
+            headers.append((n, line))
+        prior_header = is_header
 
 
 def layout_rows(doc, source):
@@ -144,6 +165,7 @@ def layout_rows(doc, source):
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("missing text")
             parts = [(text, dict(original=item.get("orig", text)), "")]
+        header_ids = {}
         for evidence, extra, header in parts:
             context = [h[1] for h in headings]
             text = "\n".join([*context, *([header] if header else []), evidence])
@@ -160,7 +182,8 @@ def layout_rows(doc, source):
                 label=label,
                 locations=boxes,
                 headings=context,
-                parents=[h[2] for h in headings],
+                parents=[h[2] for h in headings]
+                + [header_ids[i] for i in extra.get("header_rows", [])],
                 evidence=evidence,
                 **extra,
             )
@@ -172,6 +195,8 @@ def layout_rows(doc, source):
                 content_hash=content_hash(text),
                 metadata=meta,
             )
+            if "row" in extra:
+                header_ids[extra["row"]] = key
             order += 1
             if label in ("section_header", "title"):
                 headings.append((level, evidence, key))
