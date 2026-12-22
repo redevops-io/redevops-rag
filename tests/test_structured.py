@@ -193,3 +193,22 @@ def test_empty_group_parent_preserves_child_citations(doc, label):
     parent.update(orig="", children=[])
     with pytest.raises(ValueError, match="missing text"):
         list(layout_rows(doc, SRC))
+
+
+def test_inline_formula_uses_explicit_parent_box_only(doc):
+    leaf = doc["texts"][2]
+    parent = dict(leaf, self_ref="#/texts/3", label="text", text="", orig="")
+    parent["children"] = [{"$ref": "#/groups/0"}]
+    doc["texts"].append(parent)
+    leaf.update(prov=[], parent={"$ref": "#/groups/0"})
+    doc["groups"] = [
+        dict(self_ref="#/groups/0", label="inline", parent={"$ref": "#/texts/3"},
+             children=[{"$ref": "#/texts/2"}])
+    ]
+    doc["body"]["children"][2] = {"$ref": "#/texts/3"}
+    meta = list(layout_rows(doc, SRC))[2]["metadata"]
+    assert meta["location_source"] == "#/texts/3"
+    assert meta["locations"][0]["page"] == 1
+    leaf["parent"]["$ref"] = "#/groups/1"
+    with pytest.raises(ValueError, match="missing provenance"):
+        list(layout_rows(doc, SRC))

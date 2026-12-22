@@ -132,13 +132,14 @@ def layout_rows(doc, source):
     """Use body order, never lexical order of JSON keys. Keep raw evidence separate."""
     if doc.get("schema_name") != "DoclingDocument":
         raise ValueError("not a structured export")
-    stack = list(reversed(doc["body"]["children"]))
+    stack = [(x, None, None) for x in reversed(doc["body"]["children"])]
     headings = []
     seen = set()
     order = 0
     total = 0
     while stack:
-        ref = stack.pop()["$ref"]
+        entry, parent, wrapper = stack.pop()
+        ref = entry["$ref"]
         m = re.fullmatch(r"#/(texts|tables|pictures|groups)/([0-9]{1,7})", ref)
         if not m or ref in seen or len(seen) >= 50000:
             raise ValueError("invalid or repeated reference")
@@ -147,10 +148,35 @@ def layout_rows(doc, source):
         item = doc[kind][int(index)]
         if item["self_ref"] != ref:
             raise ValueError("dangling reference")
-        stack.extend(reversed(item.get("children", [])))
+        label = item.get("label")
+        inline = (
+            kind == "groups" and label == "inline"
+            and wrapper is not None and parent == wrapper
+        )
+        if inline and item.get("parent", {}).get("$ref") != parent:
+            raise ValueError("invalid inline parent")
+        container = (
+            kind == "texts" and label in ("text", "caption")
+            and item.get("text") == item.get("orig") == ""
+        )
+        context_box = ref if container else wrapper if inline else None
+        stack.extend(
+            (child, ref, context_box) for child in reversed(item.get("children", []))
+        )
         if kind in ("groups", "pictures"):
             continue
-        boxes = _boxes(doc, item)
+        inherited = {}
+        if (
+            wrapper and parent.startswith("#/groups/") and kind == "texts"
+            and item["prov"] == [] and label in ("text", "formula")
+            and item.get("parent", {}).get("$ref") == parent
+        ):
+            boxes = _boxes(doc, doc["texts"][int(wrapper.split("/")[-1])])
+            if len(boxes) != 1:
+                raise ValueError("ambiguous inline location")
+            inherited = {"location_source": wrapper}
+        else:
+            boxes = _boxes(doc, item)
         label = item["label"]
         if label in ("section_header", "title"):
             level = item.get("level", 1) if label != "title" else 0
@@ -166,9 +192,7 @@ def layout_rows(doc, source):
             # Its children are already queued. Only descendants supply evidence.
             children = item.get("children")
             if (
-                kind == "texts"
-                and label in ("text", "caption")
-                and text == item.get("orig") == ""
+                container
                 and isinstance(children, list)
                 and children
                 and all(
@@ -200,6 +224,7 @@ def layout_rows(doc, source):
                 parents=[h[2] for h in headings]
                 + [header_ids[i] for i in extra.get("header_rows", [])],
                 evidence=evidence,
+                **inherited,
                 **extra,
             )
             yield dict(
